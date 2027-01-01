@@ -1,7 +1,8 @@
 import datetime
+import re
 from board import (
     PAWN, KNIGHT, BISHOP, ROOK, QUEEN, KING, EMPTY,
-    G1, G8, PROMO_PIECE_TO_CHAR
+    G1, G8, PROMO_CHAR_TO_PIECE, PROMO_PIECE_TO_CHAR
 )
 
 SAN_PIECE_LETTERS = {
@@ -65,6 +66,102 @@ def move_to_san(board, move):
 
     return san
 
+def parse_san_move(board, san_token):
+    """Parses a single SAN token (e.g. 'Nf3', 'O-O', 'exd5', 'e8=Q+') into a legal move tuple."""
+    clean = san_token.strip().rstrip("+#!?")
+    legal = board.generate_legal_moves()
+
+    if clean in ("O-O", "0-0"):
+        for m in legal:
+            if abs(board.board[m[0]]) == KING and m[1] - m[0] == 2:
+                return m
+        return None
+    if clean in ("O-O-O", "0-0-0"):
+        for m in legal:
+            if abs(board.board[m[0]]) == KING and m[0] - m[1] == 2:
+                return m
+        return None
+
+    promo = None
+    if "=" in clean:
+        clean, promo_ch = clean.split("=", 1)
+        promo = PROMO_CHAR_TO_PIECE.get(promo_ch.lower())
+
+    if len(clean) < 2:
+        return None
+
+    dest_sq = board.algebraic_to_sq(clean[-2:])
+    if dest_sq is None:
+        return None
+
+    prefix = clean[:-2].replace("x", "")
+    letter_to_type = {"N": KNIGHT, "B": BISHOP, "R": ROOK, "Q": QUEEN, "K": KING}
+
+    if prefix and prefix[0] in letter_to_type:
+        want_type = letter_to_type[prefix[0]]
+        disambig = prefix[1:]
+    else:
+        want_type = PAWN
+        disambig = prefix
+
+    for m in legal:
+        start, end, m_promo = m
+        if end != dest_sq or m_promo != promo:
+            continue
+        if abs(board.board[start]) != want_type:
+            continue
+        start_alg = board.sq_to_algebraic(start)
+        if disambig:
+            if len(disambig) == 1:
+                if disambig.isalpha() and start_alg[0] != disambig:
+                    continue
+                if disambig.isdigit() and start_alg[1] != disambig:
+                    continue
+            elif len(disambig) == 2 and start_alg != disambig:
+                continue
+        return m
+
+    return None
+
+def load_pgn_file(filepath, board):
+    """Loads a .pgn file into 'board' and returns (headers_dict, uci_moves_list, san_moves_list)."""
+    with open(filepath, "r", encoding="utf-8") as f:
+        text = f.read()
+
+    headers = {}
+    for match in re.finditer(r'\[(\w+)\s+"([^"]*)"\]', text):
+        headers[match.group(1)] = match.group(2)
+
+    body = re.sub(r'\[[^\]]*\]', ' ', text)
+    body = re.sub(r'\{[^}]*\}', ' ', body)
+    body = re.sub(r';[^\n]*', ' ', body)
+
+    if "FEN" in headers:
+        board.load_fen(headers["FEN"])
+    else:
+        board.setup_start_position()
+
+    uci_moves = []
+    san_moves = []
+    tokens = body.split()
+
+    for tok in tokens:
+        if tok in ("1-0", "0-1", "1/2-1/2", "*"):
+            break
+        if re.match(r'^\d+\.+$', tok):
+            continue
+        tok = re.sub(r'^\d+\.+', '', tok)
+        if not tok:
+            continue
+        move = parse_san_move(board, tok)
+        if move is None:
+            break
+        uci_moves.append(board.move_to_uci(move))
+        san_moves.append(move_to_san(board, move))
+        board.make_move(move)
+
+    return headers, uci_moves, san_moves
+
 def build_pgn_string(
     san_moves,
     white_name="White",
@@ -75,7 +172,6 @@ def build_pgn_string(
     start_move_num=1,
     start_turn=1
 ):
-    """Formats SAN moves into a standard PGN string."""
     today = datetime.date.today().strftime("%Y.%m.%d")
     headers = [
         f'[Event "{event}"]',
@@ -132,7 +228,6 @@ def save_pgn_file(
     start_move_num=1,
     start_turn=1
 ):
-    """Saves the PGN string to a .pgn file and returns the filename."""
     if not filename:
         stamp = datetime.datetime.now().strftime("%Y%m%d_%H%M%S")
         filename = f"viperchess_{stamp}.pgn"
