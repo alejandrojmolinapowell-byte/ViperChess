@@ -9,6 +9,8 @@ TT_EXACT = 0
 TT_ALPHA = 1
 TT_BETA  = 2
 
+DELTA_MARGIN = 200
+
 class SearchTimeout(Exception):
     pass
 
@@ -18,8 +20,9 @@ class BaseSearchEngine:
         self.tt = {}
         self.nodes = 0
         self.killer_moves = [[None, None] for _ in range(64)]
+        self.history_table = [[0] * 120 for _ in range(120)]
         self.start_time = 0.0
-        self.time_limit = 10.0
+        self.time_limit = 15.0
         self.stop_event = None
 
     def _check_time(self):
@@ -72,7 +75,8 @@ class BaseSearchEngine:
                 return 80000
             if move == self.killer_moves[ply][1]:
                 return 70000
-        return 0
+        # History heuristic bonus for quiet moves that caused prior cutoffs
+        return min(65000, self.history_table[start][end])
 
     def get_pv_line(self, max_len=12):
         pv = []
@@ -107,7 +111,6 @@ class BaseSearchEngine:
         side = self.board.turn
         in_check = self.board.is_in_check(side)
 
-        # CRITICAL FIX: Never stand pat while in check! Generate ALL legal evasions.
         if in_check:
             moves = self.board.generate_pseudo_legal_moves(captures_only=False)
             moves.sort(key=lambda m: self.score_move(m, None, min(ply, 63)), reverse=True)
@@ -134,17 +137,27 @@ class BaseSearchEngine:
                 return -MATE_SCORE + ply
             return alpha
 
-        # Not in check: evaluate stand-pat and search captures + Queen promotions
         stand_pat = self.board.evaluate_cp() * side
         if stand_pat >= beta:
             return beta
         if stand_pat > alpha:
             alpha = stand_pat
 
+        # Disable delta pruning in late endgames (when total phase <= 4) so pawn promos aren't skipped
+        total_phase = self.board.phase_by_side[1] + self.board.phase_by_side[-1]
+        can_delta_prune = (total_phase > 4)
+
         captures = self.board.generate_pseudo_legal_moves(captures_only=True)
         captures.sort(key=lambda m: self.score_move(m, None, min(ply, 63)), reverse=True)
 
         for move in captures:
+            start, end, promo = move
+            if can_delta_prune and promo is None:
+                victim_type = abs(self.board.board[end])
+                gain = PIECE_VALUES[victim_type] if victim_type != EMPTY else PIECE_VALUES[PAWN]
+                if stand_pat + gain + DELTA_MARGIN < alpha:
+                    continue
+
             self.board.make_move(move)
             if self.board.is_in_check(side):
                 self.board.unmake_move(move)
@@ -170,7 +183,8 @@ class BaseSearchEngine:
             if (self.board.is_fifty_move_draw() or
                     self.board.is_insufficient_material() or
                     self.board.is_repetition(count_needed=2)):
-                return 0
+                contempt = getattr(self.board, "contempt_cp", 0)
+                return -contempt if (ply % 2 == 1) else contempt
 
         alpha_orig = alpha
         z_key = self.board.zobrist_key
@@ -256,10 +270,12 @@ class BaseSearchEngine:
                 if score > alpha:
                     alpha = score
                     if alpha >= beta:
-                        if not is_capture and not is_promo and ply < 64:
-                            if move != self.killer_moves[ply][0]:
+                        if not is_capture and not is_promo:
+                            if ply < 64 and move != self.killer_moves[ply][0]:
                                 self.killer_moves[ply][1] = self.killer_moves[ply][0]
                                 self.killer_moves[ply][0] = move
+                            s_sq, e_sq, _ = move
+                            self.history_table[s_sq][e_sq] = min(65000, self.history_table[s_sq][e_sq] + depth * depth)
                         break
 
         if legal_count == 0:
@@ -286,12 +302,18 @@ class BaseSearchEngine:
 
         return best_score
 
-    def search(self, max_depth=11, time_limit=10.0, uci_mode=False, target_elo=None, stop_event=None):
+    def search(self, max_depth=11, time_limit=15.0, uci_mode=False, target_elo=None, stop_event=None):
         self.nodes = 0
         self.start_time = time.time()
         self.time_limit = time_limit
         self.stop_event = stop_event
         self.killer_moves = [[None, None] for _ in range(64)]
+
+        # Age history scores between searches so recent tactical patterns stay prioritized
+        for r in range(120):
+            row = self.history_table[r]
+            for c in range(120):
+                row[c] >>= 1
 
         legal_moves = self.board.generate_legal_moves()
         if not legal_moves:
