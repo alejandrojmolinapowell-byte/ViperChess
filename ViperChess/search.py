@@ -67,10 +67,11 @@ class BaseSearchEngine:
             return 100000 + (PROTECTION_PRIORITY[PAWN] * 100 - PROTECTION_PRIORITY[PAWN])
         if promo:
             return 90000 + PROTECTION_PRIORITY[promo] * 10
-        if move == self.killer_moves[ply][0]:
-            return 80000
-        if move == self.killer_moves[ply][1]:
-            return 70000
+        if ply < 64:
+            if move == self.killer_moves[ply][0]:
+                return 80000
+            if move == self.killer_moves[ply][1]:
+                return 70000
         return 0
 
     def get_pv_line(self, max_len=12):
@@ -99,20 +100,50 @@ class BaseSearchEngine:
 
         return pv
 
-    def quiescence(self, alpha, beta):
+    def quiescence(self, alpha, beta, ply=0):
         self.nodes += 1
         self._check_time()
 
-        stand_pat = self.board.evaluate_cp() * self.board.turn
+        side = self.board.turn
+        in_check = self.board.is_in_check(side)
+
+        # CRITICAL FIX: Never stand pat while in check! Generate ALL legal evasions.
+        if in_check:
+            moves = self.board.generate_pseudo_legal_moves(captures_only=False)
+            moves.sort(key=lambda m: self.score_move(m, None, min(ply, 63)), reverse=True)
+            legal_evasions = 0
+
+            for move in moves:
+                self.board.make_move(move)
+                if self.board.is_in_check(side):
+                    self.board.unmake_move(move)
+                    continue
+
+                legal_evasions += 1
+                try:
+                    score = -self.quiescence(-beta, -alpha, ply + 1)
+                finally:
+                    self.board.unmake_move(move)
+
+                if score >= beta:
+                    return beta
+                if score > alpha:
+                    alpha = score
+
+            if legal_evasions == 0:
+                return -MATE_SCORE + ply
+            return alpha
+
+        # Not in check: evaluate stand-pat and search captures + Queen promotions
+        stand_pat = self.board.evaluate_cp() * side
         if stand_pat >= beta:
             return beta
         if stand_pat > alpha:
             alpha = stand_pat
 
         captures = self.board.generate_pseudo_legal_moves(captures_only=True)
-        captures.sort(key=lambda m: self.score_move(m, None, 0), reverse=True)
+        captures.sort(key=lambda m: self.score_move(m, None, min(ply, 63)), reverse=True)
 
-        side = self.board.turn
         for move in captures:
             self.board.make_move(move)
             if self.board.is_in_check(side):
@@ -120,7 +151,7 @@ class BaseSearchEngine:
                 continue
 
             try:
-                score = -self.quiescence(-beta, -alpha)
+                score = -self.quiescence(-beta, -alpha, ply + 1)
             finally:
                 self.board.unmake_move(move)
 
@@ -163,7 +194,7 @@ class BaseSearchEngine:
                     return beta
 
         if depth <= 0:
-            return self.quiescence(alpha, beta)
+            return self.quiescence(alpha, beta, ply)
 
         side = self.board.turn
         in_check = self.board.is_in_check(side)
@@ -225,7 +256,7 @@ class BaseSearchEngine:
                 if score > alpha:
                     alpha = score
                     if alpha >= beta:
-                        if not is_capture and not is_promo:
+                        if not is_capture and not is_promo and ply < 64:
                             if move != self.killer_moves[ply][0]:
                                 self.killer_moves[ply][1] = self.killer_moves[ply][0]
                                 self.killer_moves[ply][0] = move
@@ -381,4 +412,3 @@ class BaseSearchEngine:
             moves = (plies + 1) // 2
             return f"M{moves}" if white_score_cp > 0 else f"-M{moves}"
         return f"{white_score_cp / 100.0:+.2f}"
-
