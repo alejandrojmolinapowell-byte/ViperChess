@@ -95,7 +95,7 @@ def uci_loop(board, engine):
 # TERMINAL PLAYABLE LOOP
 # ==========================================
 def terminal_play(board, engine, time_limit=10.0):
-    print("\n=== ViperChess v1.0.0 ===")
+    print("\n=== ViperChess v1.0.2 ===")
     print("  0         = Pure WorstFish (0 jitter, tries to get mated ASAP)")
     print("  1-99      = Noisy WorstFish (tries to lose with increasing randomness)")
     print("  100-2500  = Scaled human-like Elo")
