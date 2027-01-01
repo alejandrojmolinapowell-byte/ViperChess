@@ -40,6 +40,14 @@ PROTECTION_PRIORITY = {
     EMPTY:    0,
 }
 
+# Passed Pawn Bonus indexed by relative rank (0=unused, 1=unused, 2..7 = 2nd..7th rank)
+PASSED_PAWN_BONUS = (0, 0, 10, 20, 35, 60, 95, 145)
+BISHOP_PAIR_BONUS = 35
+ROOK_OPEN_FILE_BONUS = 25
+ROOK_SEMI_OPEN_BONUS = 12
+ROOK_SEVENTH_BONUS = 25
+DOUBLED_PAWN_PENALTY = 15
+
 PIECE_SYMBOLS = {
     EMPTY: ".", PAWN: "P", KNIGHT: "N", BISHOP: "B", ROOK: "R", QUEEN: "Q", KING: "K",
     -PAWN: "p", -KNIGHT: "n", -BISHOP: "b", -ROOK: "r", -QUEEN: "q", -KING: "k"
@@ -134,7 +142,6 @@ KING_MG_PST = [
      20, 30, 10,  0,  0, 10, 30, 20
 ]
 
-# Endgame King PST: rewards marching King to the center when phase drops!
 KING_EG_PST = [
     -50,-40,-30,-20,-20,-30,-40,-50,
     -30,-20,-10,  0,  0,-10,-20,-30,
@@ -175,7 +182,7 @@ ZOBRIST_EP = [rng.getrandbits(64) for _ in range(120)]
 ZOBRIST_TURN = rng.getrandbits(64)
 
 # ==========================================
-# 2. BOARD, RULES, FEN & TAPERED EVAL
+# 2. BOARD, RULES, FEN & GRANDMASTER EVAL
 # ==========================================
 class Board:
     def __init__(self):
@@ -184,9 +191,12 @@ class Board:
         self.castling = CASTLE_WK | CASTLE_WQ | CASTLE_BK | CASTLE_BQ
         self.ep_square = None
         self.halfmove_clock = 0
+        self.fullmove_number = 1
         self.king_sq = {1: E1, -1: E8}
         self.eval_score = 0
         self.phase_by_side = {1: 12, -1: 12}
+        self.king_safety_scale = 1.0
+        self.contempt_cp = 0
         self.history = []
         self.position_history = []
         self.zobrist_key = 0
@@ -198,32 +208,50 @@ class Board:
         self.is_startpos = True
 
     def load_fen(self, fen):
-        self.is_startpos = False
-        self.board = [OFFBOARD] * 120
-        for sq in VALID_SQUARES:
-            self.board[sq] = EMPTY
-
-        self.phase_by_side = {1: 0, -1: 0}
-        parts = fen.split()
+        parts = fen.strip().split()
+        if len(parts) < 2:
+            raise ValueError("Invalid FEN: missing board or turn fields.")
         rows = parts[0].split('/')
+        if len(rows) != 8:
+            raise ValueError("Invalid FEN: board must have 8 ranks.")
+
+        temp_board = [OFFBOARD] * 120
+        for sq in VALID_SQUARES:
+            temp_board[sq] = EMPTY
+
+        temp_phase = {1: 0, -1: 0}
+        temp_kings = {}
+
         for r, row_str in enumerate(rows):
             c = 0
             for ch in row_str:
                 if ch.isdigit():
                     c += int(ch)
-                else:
+                elif ch in FEN_CHAR_TO_PIECE:
+                    if c >= 8:
+                        raise ValueError(f"Invalid FEN: too many squares on rank {8 - r}.")
                     sq120 = (r + 2) * 10 + (c + 1)
                     piece = FEN_CHAR_TO_PIECE[ch]
-                    self.board[sq120] = piece
+                    temp_board[sq120] = piece
                     side = 1 if piece > 0 else -1
-                    p_type = abs(piece)
-                    self.phase_by_side[side] += PHASE_WEIGHTS[p_type]
+                    temp_phase[side] += PHASE_WEIGHTS[abs(piece)]
                     if piece == KING:
-                        self.king_sq[1] = sq120
+                        temp_kings[1] = sq120
                     elif piece == -KING:
-                        self.king_sq[-1] = sq120
+                        temp_kings[-1] = sq120
                     c += 1
+                else:
+                    raise ValueError(f"Invalid FEN character: '{ch}'")
+            if c != 8:
+                raise ValueError(f"Invalid FEN: rank {8 - r} does not sum to 8 files.")
 
+        if 1 not in temp_kings or -1 not in temp_kings:
+            raise ValueError("Invalid FEN: both White and Black must have a King.")
+
+        self.is_startpos = False
+        self.board = temp_board
+        self.phase_by_side = temp_phase
+        self.king_sq = temp_kings
         self.turn = 1 if parts[1] == 'w' else -1
 
         self.castling = 0
@@ -242,11 +270,42 @@ class Board:
             self.ep_square = self.algebraic_to_sq(parts[3])
 
         self.halfmove_clock = int(parts[4]) if len(parts) > 4 and parts[4].isdigit() else 0
+        self.fullmove_number = int(parts[5]) if len(parts) > 5 and parts[5].isdigit() else 1
 
         self.history.clear()
         self.eval_score = self._compute_full_eval()
         self.zobrist_key = self.compute_zobrist()
         self.position_history = [self.zobrist_key]
+
+    def get_fen(self):
+        fen_rows = []
+        for r in range(2, 10):
+            empty_run = 0
+            row_chars = []
+            for c in range(1, 9):
+                p = self.board[r * 10 + c]
+                if p == EMPTY:
+                    empty_run += 1
+                else:
+                    if empty_run > 0:
+                        row_chars.append(str(empty_run))
+                        empty_run = 0
+                    row_chars.append(PIECE_SYMBOLS[p])
+            if empty_run > 0:
+                row_chars.append(str(empty_run))
+            fen_rows.append("".join(row_chars))
+
+        turn_str = "w" if self.turn == 1 else "b"
+        castle_str = ""
+        if self.castling & CASTLE_WK: castle_str += "K"
+        if self.castling & CASTLE_WQ: castle_str += "Q"
+        if self.castling & CASTLE_BK: castle_str += "k"
+        if self.castling & CASTLE_BQ: castle_str += "q"
+        if not castle_str:
+            castle_str = "-"
+
+        ep_str = self.sq_to_algebraic(self.ep_square) if self.ep_square else "-"
+        return f"{'/'.join(fen_rows)} {turn_str} {castle_str} {ep_str} {self.halfmove_clock} {self.fullmove_number}"
 
     def _compute_full_eval(self):
         score = 0
@@ -414,7 +473,6 @@ class Board:
                 promo_rank = 2 if turn == 1 else 9
 
                 if board[sq + direction] == EMPTY:
-                    # Include quiet Queen promotions in quiescence (captures_only=True)!
                     if not captures_only or ((sq + direction) // 10) == promo_rank:
                         self._add_pawn_move(moves, sq, sq + direction, captures_only=captures_only)
                     if not captures_only and (sq // 10) == start_row and board[sq + 2 * direction] == EMPTY:
@@ -483,9 +541,8 @@ class Board:
             self.unmake_move(move)
         return legal_moves
 
-    # --- NULL MOVE (Does NOT pollute position_history with fake repetitions!) ---
     def make_null_move(self):
-        self.history.append((EMPTY, self.castling, self.ep_square, self.halfmove_clock, self.zobrist_key, self.eval_score))
+        self.history.append((EMPTY, self.castling, self.ep_square, self.halfmove_clock, self.fullmove_number, self.zobrist_key, self.eval_score))
         h = self.zobrist_key
         if self.ep_square:
             h ^= ZOBRIST_EP[self.ep_square]
@@ -495,7 +552,7 @@ class Board:
         self.turn = -self.turn
 
     def unmake_null_move(self):
-        _, self.castling, self.ep_square, self.halfmove_clock, self.zobrist_key, self.eval_score = self.history.pop()
+        _, self.castling, self.ep_square, self.halfmove_clock, self.fullmove_number, self.zobrist_key, self.eval_score = self.history.pop()
         self.turn = -self.turn
 
     def make_move(self, move):
@@ -503,12 +560,15 @@ class Board:
         piece = self.board[start]
         captured = self.board[end]
 
-        self.history.append((captured, self.castling, self.ep_square, self.halfmove_clock, self.zobrist_key, self.eval_score))
+        self.history.append((captured, self.castling, self.ep_square, self.halfmove_clock, self.fullmove_number, self.zobrist_key, self.eval_score))
 
         if abs(piece) == PAWN or captured != EMPTY:
             self.halfmove_clock = 0
         else:
             self.halfmove_clock += 1
+
+        if self.turn == -1:
+            self.fullmove_number += 1
 
         h = self.zobrist_key
         score = self.eval_score
@@ -590,7 +650,7 @@ class Board:
 
     def unmake_move(self, move):
         start, end, promo = move
-        captured, self.castling, self.ep_square, self.halfmove_clock, self.zobrist_key, self.eval_score = self.history.pop()
+        captured, self.castling, self.ep_square, self.halfmove_clock, self.fullmove_number, self.zobrist_key, self.eval_score = self.history.pop()
         self.position_history.pop()
         self.turn = -self.turn
 
@@ -668,16 +728,12 @@ class Board:
         print(f"\nTotal Moves: {len(legal_moves)} | Total Nodes: {total_nodes:,} | Time: {elapsed:.2f}s | {nps:,} NPS\n")
 
     # ==========================================
-    # TAPERED KING SAFETY & ENDGAME KING PST
+    # GRANDMASTER POSITIONAL & KING SAFETY EVAL
     # ==========================================
     def _king_safety_side(self, side):
-        """
-        Scales King Safety smoothly by enemy's remaining attacking material (max phase = 12),
-        so King Safety stays active in queenless Rook/Minor-piece middlegames!
-        """
         enemy = -side
         enemy_phase = min(12, max(0, self.phase_by_side[enemy]))
-        if enemy_phase <= 1:
+        if enemy_phase <= 1 or self.king_safety_scale <= 0.0:
             return 0
 
         board = self.board
@@ -739,14 +795,111 @@ class Board:
                         break
                     curr += b_off
 
-        # Scale smoothly by enemy attacking phase (12 = full army, 6 = queenless army, 0 = pawn endgame)
-        return (penalty * enemy_phase) // 12
+        scaled = int(penalty * self.king_safety_scale)
+        return (scaled * enemy_phase) // 12
+
+    def _positional_grandmaster_eval(self):
+        """
+        Single-pass Grandmaster positional evaluator:
+        - Passed Pawns (escalating bonus up to +145 cp on 7th rank)
+        - Doubled Pawns (-15 cp penalty per extra pawn on same file)
+        - Bishop Pair (+35 cp bonus)
+        - Rook on Open File (+25 cp), Semi-Open File (+12 cp), and 7th Rank (+25 cp)
+        """
+        board = self.board
+        score = 0
+
+        w_pawn_files = [0] * 10
+        b_pawn_files = [0] * 10
+        w_pawns = []
+        b_pawns = []
+        w_rooks = []
+        b_rooks = []
+        w_bishops = 0
+        b_bishops = 0
+
+        for sq in VALID_SQUARES:
+            p = board[sq]
+            if p == EMPTY:
+                continue
+            col = sq % 10
+            if p == PAWN:
+                w_pawn_files[col] += 1
+                w_pawns.append(sq)
+            elif p == -PAWN:
+                b_pawn_files[col] += 1
+                b_pawns.append(sq)
+            elif p == ROOK:
+                w_rooks.append(sq)
+            elif p == -ROOK:
+                b_rooks.append(sq)
+            elif p == BISHOP:
+                w_bishops += 1
+            elif p == -BISHOP:
+                b_bishops += 1
+
+        # 1. Bishop Pair Bonus
+        if w_bishops >= 2:
+            score += BISHOP_PAIR_BONUS
+        if b_bishops >= 2:
+            score -= BISHOP_PAIR_BONUS
+
+        # 2. Doubled Pawn Penalties
+        for col in range(1, 9):
+            if w_pawn_files[col] > 1:
+                score -= DOUBLED_PAWN_PENALTY * (w_pawn_files[col] - 1)
+            if b_pawn_files[col] > 1:
+                score += DOUBLED_PAWN_PENALTY * (b_pawn_files[col] - 1)
+
+        # 3. Passed Pawns (White)
+        for sq in w_pawns:
+            r = sq // 10
+            c = sq % 10
+            is_passed = True
+            for b_sq in b_pawns:
+                if (b_sq // 10) < r and abs((b_sq % 10) - c) <= 1:
+                    is_passed = False
+                    break
+            if is_passed:
+                rel_rank = 10 - r
+                score += PASSED_PAWN_BONUS[rel_rank]
+
+        # 4. Passed Pawns (Black)
+        for sq in b_pawns:
+            r = sq // 10
+            c = sq % 10
+            is_passed = True
+            for w_sq in w_pawns:
+                if (w_sq // 10) > r and abs((w_sq % 10) - c) <= 1:
+                    is_passed = False
+                    break
+            if is_passed:
+                rel_rank = r - 1
+                score -= PASSED_PAWN_BONUS[rel_rank]
+
+        # 5. Rook Activity (Open / Semi-Open Files & 7th Rank)
+        for sq in w_rooks:
+            r = sq // 10
+            c = sq % 10
+            if w_pawn_files[c] == 0:
+                score += ROOK_OPEN_FILE_BONUS if b_pawn_files[c] == 0 else ROOK_SEMI_OPEN_BONUS
+            if r == 3:
+                score += ROOK_SEVENTH_BONUS
+
+        for sq in b_rooks:
+            r = sq // 10
+            c = sq % 10
+            if b_pawn_files[c] == 0:
+                score -= ROOK_OPEN_FILE_BONUS if w_pawn_files[c] == 0 else ROOK_SEMI_OPEN_BONUS
+            if r == 8:
+                score -= ROOK_SEVENTH_BONUS
+
+        return score
 
     def evaluate_cp(self):
         total_phase = min(24, max(0, self.phase_by_side[1] + self.phase_by_side[-1]))
         eg_weight = 24 - total_phase
 
-        # Blend Middlegame King PST into Endgame Center-March King PST as pieces are traded
         w_ksq = self.king_sq[1]
         b_ksq = self.king_sq[-1]
         mg_king = (PIECE_SQ_TABLE[KING][w_ksq] - PIECE_VALUES[KING]) + (PIECE_SQ_TABLE[-KING][b_ksq] + PIECE_VALUES[KING])
@@ -758,6 +911,7 @@ class Board:
             + tapered_king_pst
             + self._king_safety_side(1)
             - self._king_safety_side(-1)
+            + self._positional_grandmaster_eval()
         )
 
     def render_eval_bar(self, white_score_cp=None, width=30):
