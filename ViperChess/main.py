@@ -7,7 +7,7 @@ def uci_loop(board, engine):
     limit_strength = False
     uci_elo = 1500
 
-    print("id name ViperChess v1.2.0", flush=True)
+    print("id name ViperChess v1.1.0", flush=True)
     print("id author You", flush=True)
     print("option name UCI_LimitStrength type check default false", flush=True)
     print("option name UCI_Elo type spin default 1500 min 0 max 2500", flush=True)
@@ -91,7 +91,7 @@ def uci_loop(board, engine):
             break
 
 def terminal_play(board, engine, time_limit=15.0):
-    print("\n=== ViperChess v1.2.0 ===")
+    print("\n=== ViperChess v1.1.0 ===")
     print("  0         = Pure WorstFish (0 jitter, tries to get mated ASAP)")
     print("  1-99      = Noisy WorstFish (tries to lose with increasing randomness)")
     print("  100-2500  = Scaled human-like Elo")
