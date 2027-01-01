@@ -13,7 +13,7 @@ from gui_widgets import (
 class ChessGUI:
     def __init__(self, root):
         self.root = root
-        self.root.title("ViperChess Adjustable-Elo Chess")
+        self.root.title("ViperChess v1.0.0")
         self.root.configure(bg=BG_DARK)
         self.root.resizable(False, False)
 
@@ -69,7 +69,7 @@ class ChessGUI:
         side_panel.pack_propagate(False)
 
         tk.Label(
-            side_panel, text="ViperChess Engine", font=("Segoe UI", 15, "bold"),
+            side_panel, text="ViperChess", font=("Segoe UI", 15, "bold"),
             fg="white", bg=PANEL_BG
         ).pack(anchor="w")
 
@@ -297,7 +297,6 @@ class ChessGUI:
             self._bot_loop_locked(run_id, stop_evt)
 
     def _start_bot_worker(self, run_id, stop_evt, reset_board=False):
-        """Acquires engine_lock before resetting or mutating self.board."""
         with self.engine_lock:
             if run_id != self.match_id or stop_evt.is_set():
                 return
@@ -310,7 +309,6 @@ class ChessGUI:
             self._bot_loop_locked(run_id, stop_evt)
 
     def _bot_loop_locked(self, run_id, stop_evt):
-        """Runs inside self.engine_lock so only one thread ever touches self.board."""
         while run_id == self.match_id and not stop_evt.is_set():
             bot_side = self.board.turn
             side_str = "White Bot" if bot_side == 1 else "Black Bot"
