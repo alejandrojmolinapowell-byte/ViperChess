@@ -5,19 +5,15 @@ from grader import SearchEngine
 # ==========================================
 # UCI PROTOCOL HANDLER (0 to 2500 ELO)
 # ==========================================
-def _send_uci_id():
-    print("id name PyFish Adjustable-Elo", flush=True)
+def uci_loop(board, engine):
+    limit_strength = False
+    uci_elo = 1500
+
+    print("id name ViperChess v1.0.0", flush=True)
     print("id author You", flush=True)
     print("option name UCI_LimitStrength type check default false", flush=True)
     print("option name UCI_Elo type spin default 1500 min 0 max 2500", flush=True)
     print("uciok", flush=True)
-
-def uci_loop(board, engine, already_received_uci=True):
-    limit_strength = False
-    uci_elo = 1500
-
-    if already_received_uci:
-        _send_uci_id()
 
     while True:
         line = sys.stdin.readline()
@@ -29,10 +25,7 @@ def uci_loop(board, engine, already_received_uci=True):
 
         cmd = tokens[0]
 
-        if cmd == "uci":
-            _send_uci_id()
-
-        elif cmd == "isready":
+        if cmd == "isready":
             print("readyok", flush=True)
 
         elif cmd == "setoption":
@@ -45,7 +38,7 @@ def uci_loop(board, engine, already_received_uci=True):
                 if opt_name == "uci_limitstrength":
                     limit_strength = (opt_val == "true")
                 elif opt_name == "uci_elo" and opt_val.isdigit():
-                    uci_elo = max(0, min(2500, int(opt_val)))
+                    uci_elo = int(opt_val)
 
         elif cmd == "ucinewgame":
             board.setup_start_position()
@@ -102,13 +95,13 @@ def uci_loop(board, engine, already_received_uci=True):
 # TERMINAL PLAYABLE LOOP
 # ==========================================
 def terminal_play(board, engine, time_limit=10.0):
-    print("\n=== PyFish Adjustable-Elo Chess ===")
+    print("\n=== ViperChess v1.0.0 ===")
     print("  0         = Pure WorstFish (0 jitter, tries to get mated ASAP)")
     print("  1-99      = Noisy WorstFish (tries to lose with increasing randomness)")
     print("  100-2500  = Scaled human-like Elo")
     print("  Enter     = MAX Strength (Depth 11)")
     elo_input = input("Choose Bot Elo: ").strip()
-    target_elo = max(0, min(2500, int(elo_input))) if elo_input.isdigit() else None
+    target_elo = int(elo_input) if elo_input.isdigit() else None
     last_search_eval = None
 
     while True:
@@ -141,13 +134,13 @@ def terminal_play(board, engine, time_limit=10.0):
                 if user_input == "quit":
                     return
                 if user_input == "uci":
-                    uci_loop(board, engine, already_received_uci=True)
+                    uci_loop(board, engine)
                     return
 
                 if user_input.startswith("elo"):
                     parts = user_input.split()
                     if len(parts) > 1 and parts[1].isdigit():
-                        target_elo = max(0, min(2500, int(parts[1])))
+                        target_elo = int(parts[1])
                         if 0 <= target_elo <= 99:
                             print(f"Bot switched to WorstFish ({target_elo} Elo)!")
                         else:
@@ -199,9 +192,11 @@ def main():
     board = Board()
     engine = SearchEngine(board)
 
-    if "--uci" in sys.argv or not sys.stdin.isatty():
-        uci_loop(board, engine, already_received_uci=False)
-        return
+    if not sys.stdin.isatty():
+        first_line = sys.stdin.readline().strip()
+        if first_line == "uci":
+            uci_loop(board, engine)
+            return
 
     terminal_play(board, engine, time_limit=10.0)
 
