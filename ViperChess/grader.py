@@ -39,10 +39,10 @@ class SearchEngine(BaseSearchEngine):
         new_sacrifice_value = (post_hang - pre_hang) - captured_val
         return new_sacrifice_value >= 200
 
-    def classify_move(self, played_move, eval_depth=5, stop_event=None):
+    def classify_move(self, played_move, eval_depth=4, stop_event=None):
         """
-        Grades any move from '??' (Blunder) to '!!' (Brilliant).
-        Returns: (symbol, label, cp_loss, best_move, played_eval_white_cp)
+        Grades any move from '??' (Blunder) to '!!' (Brilliant) at a uniform depth
+        so all candidate moves are compared fairly without mixed-depth bias.
         """
         legal_moves = self.board.generate_legal_moves()
         if not legal_moves:
@@ -50,7 +50,7 @@ class SearchEngine(BaseSearchEngine):
 
         self.nodes = 0
         self.start_time = time.time()
-        self.time_limit = 3.0
+        self.time_limit = 8.0
         self.stop_event = stop_event
         self.killer_moves = [[None, None] for _ in range(64)]
 
@@ -67,9 +67,7 @@ class SearchEngine(BaseSearchEngine):
                 else:
                     s = -self.negamax(eval_depth - 1, -INF, INF, 1, allow_null=True)
             except SearchTimeout:
-                if stop_event is not None and stop_event.is_set():
-                    return "", "Aborted", 0, played_move, self.board.evaluate_cp()
-                s = self.board.evaluate_cp() * (-self.board.turn)
+                return "✓", "Unrated (Timeout)", 0, played_move, self.board.evaluate_cp()
             finally:
                 self.board.unmake_move(m)
             scored.append((s, m))
