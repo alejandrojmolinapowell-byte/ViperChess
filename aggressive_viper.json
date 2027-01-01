@@ -1,0 +1,14 @@
+{
+  "name": "Aggressive Viper",
+  "author": "ViperChess",
+  "elo": 2500,
+  "max_depth": 11,
+  "time_limit": 12.0,
+  "king_safety_scale": 1.4,
+  "contempt_cp": 40,
+  "opening_moves": [
+    "e2e4",
+    "g1f3",
+    "f1c4"
+  ]
+}
