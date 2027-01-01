@@ -26,11 +26,13 @@ PIECE_VALUES = {
     EMPTY: 0, PAWN: 100, KNIGHT: 320, BISHOP: 330, ROOK: 500, QUEEN: 900, KING: 20000
 }
 
-# Hardcoded Protection & Capture Priority Leaderboard (Out of 100):
-# #1 King (100/100) down to #6 Pawn (15/100)
+PHASE_WEIGHTS = {
+    EMPTY: 0, PAWN: 0, KNIGHT: 1, BISHOP: 1, ROOK: 2, QUEEN: 4, KING: 0
+}
+
 PROTECTION_PRIORITY = {
-    KING:   100,  # #1 Highest Priority (100/100) - Protect the King at all costs!
-    QUEEN:   90,  # #2 Priority (90/100) - Top capture target & top piece to guard
+    KING:   100,  # #1 Highest Priority (100/100)
+    QUEEN:   90,  # #2 Priority (90/100)
     ROOK:    65,  # #3 Priority (65/100)
     BISHOP:  45,  # #4 Priority (45/100)
     KNIGHT:  40,  # #5 Priority (40/100)
@@ -121,7 +123,7 @@ QUEEN_PST = [
     -20,-10,-10, -5, -5,-10,-10,-20
 ]
 
-KING_PST = [
+KING_MG_PST = [
     -30,-40,-40,-50,-50,-40,-40,-30,
     -30,-40,-40,-50,-50,-40,-40,-30,
     -30,-40,-40,-50,-50,-40,-40,-30,
@@ -132,12 +134,26 @@ KING_PST = [
      20, 30, 10,  0,  0, 10, 30, 20
 ]
 
+# Endgame King PST: rewards marching King to the center when phase drops!
+KING_EG_PST = [
+    -50,-40,-30,-20,-20,-30,-40,-50,
+    -30,-20,-10,  0,  0,-10,-20,-30,
+    -30,-10, 20, 30, 30, 20,-10,-30,
+    -30,-10, 30, 40, 40, 30,-10,-30,
+    -30,-10, 30, 40, 40, 30,-10,-30,
+    -30,-10, 20, 30, 30, 20,-10,-30,
+    -30,-30,  0,  0,  0,  0,-30,-30,
+    -50,-30,-30,-30,-30,-30,-30,-50
+]
+
 RAW_PST = {
     PAWN: PAWN_PST, KNIGHT: KNIGHT_PST, BISHOP: BISHOP_PST,
-    ROOK: ROOK_PST, QUEEN: QUEEN_PST, KING: KING_PST
+    ROOK: ROOK_PST, QUEEN: QUEEN_PST, KING: KING_MG_PST
 }
 
 PIECE_SQ_TABLE = {piece: [0] * 120 for piece in range(-6, 7)}
+KING_EG_TABLE = {1: [0] * 120, -1: [0] * 120}
+
 for p_type, table64 in RAW_PST.items():
     base_val = PIECE_VALUES[p_type]
     for r in range(8):
@@ -146,6 +162,12 @@ for p_type, table64 in RAW_PST.items():
             PIECE_SQ_TABLE[p_type][sq120] = base_val + table64[r * 8 + c]
             PIECE_SQ_TABLE[-p_type][sq120] = -(base_val + table64[(7 - r) * 8 + c])
 
+for r in range(8):
+    for c in range(8):
+        sq120 = (r + 2) * 10 + (c + 1)
+        KING_EG_TABLE[1][sq120] = KING_EG_PST[r * 8 + c]
+        KING_EG_TABLE[-1][sq120] = -KING_EG_PST[(7 - r) * 8 + c]
+
 rng = random.Random(42)
 ZOBRIST_PIECES = {piece: [rng.getrandbits(64) for _ in range(120)] for piece in range(-6, 7) if piece != 0}
 ZOBRIST_CASTLING = [rng.getrandbits(64) for _ in range(16)]
@@ -153,7 +175,7 @@ ZOBRIST_EP = [rng.getrandbits(64) for _ in range(120)]
 ZOBRIST_TURN = rng.getrandbits(64)
 
 # ==========================================
-# 2. BOARD, RULES, FEN & PRIORITY EVAL
+# 2. BOARD, RULES, FEN & TAPERED EVAL
 # ==========================================
 class Board:
     def __init__(self):
@@ -164,7 +186,7 @@ class Board:
         self.halfmove_clock = 0
         self.king_sq = {1: E1, -1: E8}
         self.eval_score = 0
-        self.queen_count = {1: 1, -1: 1}
+        self.phase_by_side = {1: 12, -1: 12}
         self.history = []
         self.position_history = []
         self.zobrist_key = 0
@@ -181,7 +203,7 @@ class Board:
         for sq in VALID_SQUARES:
             self.board[sq] = EMPTY
 
-        self.queen_count = {1: 0, -1: 0}
+        self.phase_by_side = {1: 0, -1: 0}
         parts = fen.split()
         rows = parts[0].split('/')
         for r, row_str in enumerate(rows):
@@ -193,24 +215,27 @@ class Board:
                     sq120 = (r + 2) * 10 + (c + 1)
                     piece = FEN_CHAR_TO_PIECE[ch]
                     self.board[sq120] = piece
+                    side = 1 if piece > 0 else -1
+                    p_type = abs(piece)
+                    self.phase_by_side[side] += PHASE_WEIGHTS[p_type]
                     if piece == KING:
                         self.king_sq[1] = sq120
                     elif piece == -KING:
                         self.king_sq[-1] = sq120
-                    elif piece == QUEEN:
-                        self.queen_count[1] += 1
-                    elif piece == -QUEEN:
-                        self.queen_count[-1] += 1
                     c += 1
 
         self.turn = 1 if parts[1] == 'w' else -1
 
         self.castling = 0
         if len(parts) > 2:
-            if 'K' in parts[2]: self.castling |= CASTLE_WK
-            if 'Q' in parts[2]: self.castling |= CASTLE_WQ
-            if 'k' in parts[2]: self.castling |= CASTLE_BK
-            if 'q' in parts[2]: self.castling |= CASTLE_BQ
+            if 'K' in parts[2] and self.board[H1] == ROOK and self.board[E1] == KING:
+                self.castling |= CASTLE_WK
+            if 'Q' in parts[2] and self.board[A1] == ROOK and self.board[E1] == KING:
+                self.castling |= CASTLE_WQ
+            if 'k' in parts[2] and self.board[H8] == -ROOK and self.board[E8] == -KING:
+                self.castling |= CASTLE_BK
+            if 'q' in parts[2] and self.board[A8] == -ROOK and self.board[E8] == -KING:
+                self.castling |= CASTLE_BQ
 
         self.ep_square = None
         if len(parts) > 3 and parts[3] != '-':
@@ -274,15 +299,8 @@ class Board:
         return None
 
     def has_non_pawn_material(self, side):
-        board = self.board
-        for sq in VALID_SQUARES:
-            p = board[sq]
-            if p != EMPTY and (p > 0) == (side > 0):
-                if abs(p) in (KNIGHT, BISHOP, ROOK, QUEEN):
-                    return True
-        return False
+        return self.phase_by_side[side] > 0
 
-    # --- DRAW CHECKS ---
     def is_repetition(self, count_needed=3):
         limit = max(0, len(self.position_history) - self.halfmove_clock - 1)
         occurrences = 0
@@ -323,7 +341,6 @@ class Board:
 
         return False
 
-    # --- ATTACK & CHECK DETECTION ---
     def is_square_attacked(self, sq, attacker_side):
         board = self.board
         pawn_dir = -10 if attacker_side == 1 else 10
@@ -367,13 +384,14 @@ class Board:
     def is_in_check(self, side):
         return self.is_square_attacked(self.king_sq[side], -side)
 
-    def _add_pawn_move(self, moves, start, end):
+    def _add_pawn_move(self, moves, start, end, captures_only=False):
         promo_rank = 2 if self.turn == 1 else 9
         if (end // 10) == promo_rank:
             moves.append((start, end, QUEEN))
-            moves.append((start, end, KNIGHT))
-            moves.append((start, end, ROOK))
-            moves.append((start, end, BISHOP))
+            if not captures_only:
+                moves.append((start, end, KNIGHT))
+                moves.append((start, end, ROOK))
+                moves.append((start, end, BISHOP))
         else:
             moves.append((start, end, None))
 
@@ -393,17 +411,20 @@ class Board:
             if p_type == PAWN:
                 direction = -10 if turn == 1 else 10
                 start_row = 8 if turn == 1 else 3
+                promo_rank = 2 if turn == 1 else 9
 
-                if not captures_only and board[sq + direction] == EMPTY:
-                    self._add_pawn_move(moves, sq, sq + direction)
-                    if (sq // 10) == start_row and board[sq + 2 * direction] == EMPTY:
+                if board[sq + direction] == EMPTY:
+                    # Include quiet Queen promotions in quiescence (captures_only=True)!
+                    if not captures_only or ((sq + direction) // 10) == promo_rank:
+                        self._add_pawn_move(moves, sq, sq + direction, captures_only=captures_only)
+                    if not captures_only and (sq // 10) == start_row and board[sq + 2 * direction] == EMPTY:
                         moves.append((sq, sq + 2 * direction, None))
 
                 for cap_offset in (direction - 1, direction + 1):
                     target_sq = sq + cap_offset
                     target = board[target_sq]
                     if target != OFFBOARD and target != EMPTY and (target > 0) != (turn > 0):
-                        self._add_pawn_move(moves, sq, target_sq)
+                        self._add_pawn_move(moves, sq, target_sq, captures_only=captures_only)
                     elif target_sq == self.ep_square:
                         moves.append((sq, target_sq, None))
 
@@ -420,17 +441,17 @@ class Board:
 
                 if not captures_only and p_type == KING:
                     if turn == 1 and sq == E1:
-                        if (self.castling & CASTLE_WK) and board[F1] == EMPTY and board[G1] == EMPTY:
+                        if (self.castling & CASTLE_WK) and board[H1] == ROOK and board[F1] == EMPTY and board[G1] == EMPTY:
                             if not self.is_square_attacked(E1, enemy) and not self.is_square_attacked(F1, enemy) and not self.is_square_attacked(G1, enemy):
                                 moves.append((E1, G1, None))
-                        if (self.castling & CASTLE_WQ) and board[D1] == EMPTY and board[C1] == EMPTY and board[92] == EMPTY:
+                        if (self.castling & CASTLE_WQ) and board[A1] == ROOK and board[D1] == EMPTY and board[C1] == EMPTY and board[92] == EMPTY:
                             if not self.is_square_attacked(E1, enemy) and not self.is_square_attacked(D1, enemy) and not self.is_square_attacked(C1, enemy):
                                 moves.append((E1, C1, None))
                     elif turn == -1 and sq == E8:
-                        if (self.castling & CASTLE_BK) and board[F8] == EMPTY and board[G8] == EMPTY:
+                        if (self.castling & CASTLE_BK) and board[H8] == -ROOK and board[F8] == EMPTY and board[G8] == EMPTY:
                             if not self.is_square_attacked(E8, enemy) and not self.is_square_attacked(F8, enemy) and not self.is_square_attacked(G8, enemy):
                                 moves.append((E8, G8, None))
-                        if (self.castling & CASTLE_BQ) and board[D8] == EMPTY and board[C8] == EMPTY and board[22] == EMPTY:
+                        if (self.castling & CASTLE_BQ) and board[A8] == -ROOK and board[D8] == EMPTY and board[C8] == EMPTY and board[22] == EMPTY:
                             if not self.is_square_attacked(E8, enemy) and not self.is_square_attacked(D8, enemy) and not self.is_square_attacked(C8, enemy):
                                 moves.append((E8, C8, None))
 
@@ -462,7 +483,7 @@ class Board:
             self.unmake_move(move)
         return legal_moves
 
-    # --- NULL MOVE & STANDARD MAKE / UNMAKE ---
+    # --- NULL MOVE (Does NOT pollute position_history with fake repetitions!) ---
     def make_null_move(self):
         self.history.append((EMPTY, self.castling, self.ep_square, self.halfmove_clock, self.zobrist_key, self.eval_score))
         h = self.zobrist_key
@@ -472,11 +493,9 @@ class Board:
         h ^= ZOBRIST_TURN
         self.zobrist_key = h
         self.turn = -self.turn
-        self.position_history.append(self.zobrist_key)
 
     def unmake_null_move(self):
         _, self.castling, self.ep_square, self.halfmove_clock, self.zobrist_key, self.eval_score = self.history.pop()
-        self.position_history.pop()
         self.turn = -self.turn
 
     def make_move(self, move):
@@ -504,8 +523,7 @@ class Board:
         if captured != EMPTY:
             h ^= ZOBRIST_PIECES[captured][end]
             score -= PIECE_SQ_TABLE[captured][end]
-            if abs(captured) == QUEEN:
-                self.queen_count[-self.turn] -= 1
+            self.phase_by_side[-self.turn] -= PHASE_WEIGHTS[abs(captured)]
 
         if abs(piece) == PAWN and end == self.ep_square:
             cap_sq = end + (10 if self.turn == 1 else -10)
@@ -515,8 +533,8 @@ class Board:
             self.board[cap_sq] = EMPTY
 
         placed_piece = (promo * self.turn) if promo else piece
-        if promo == QUEEN:
-            self.queen_count[self.turn] += 1
+        if promo:
+            self.phase_by_side[self.turn] += PHASE_WEIGHTS[promo]
 
         self.board[end] = placed_piece
         self.board[start] = EMPTY
@@ -576,10 +594,10 @@ class Board:
         self.position_history.pop()
         self.turn = -self.turn
 
-        if captured != EMPTY and abs(captured) == QUEEN:
-            self.queen_count[-self.turn] += 1
-        if promo == QUEEN:
-            self.queen_count[self.turn] -= 1
+        if captured != EMPTY:
+            self.phase_by_side[-self.turn] += PHASE_WEIGHTS[abs(captured)]
+        if promo:
+            self.phase_by_side[self.turn] -= PHASE_WEIGHTS[promo]
 
         piece = (PAWN * self.turn) if promo else self.board[end]
         self.board[start] = piece
@@ -601,7 +619,6 @@ class Board:
                 elif end == C8:
                     self.board[A8], self.board[D8] = -ROOK, EMPTY
 
-    # --- PERFT & DIVIDE BENCHMARK ---
     def perft(self, depth):
         if depth == 0:
             return 1
@@ -651,11 +668,16 @@ class Board:
         print(f"\nTotal Moves: {len(legal_moves)} | Total Nodes: {total_nodes:,} | Time: {elapsed:.2f}s | {nps:,} NPS\n")
 
     # ==========================================
-    # EVALUATION: MATERIAL + PST + KING SAFETY + PRIORITY LEADERBOARD
+    # TAPERED KING SAFETY & ENDGAME KING PST
     # ==========================================
     def _king_safety_side(self, side):
+        """
+        Scales King Safety smoothly by enemy's remaining attacking material (max phase = 12),
+        so King Safety stays active in queenless Rook/Minor-piece middlegames!
+        """
         enemy = -side
-        if self.queen_count[enemy] == 0:
+        enemy_phase = min(12, max(0, self.phase_by_side[enemy]))
+        if enemy_phase <= 1:
             return 0
 
         board = self.board
@@ -717,109 +739,25 @@ class Board:
                         break
                     curr += b_off
 
-        return penalty
-
-    def _lowest_attacker_priority(self, sq, attacker_side):
-        """Returns the lowest PROTECTION_PRIORITY (0-100) among 'attacker_side' pieces attacking 'sq'."""
-        board = self.board
-        lowest = 999
-
-        pawn_dir = -10 if attacker_side == 1 else 10
-        if board[sq - (pawn_dir - 1)] == PAWN * attacker_side or board[sq - (pawn_dir + 1)] == PAWN * attacker_side:
-            return PROTECTION_PRIORITY[PAWN]
-
-        target_n = KNIGHT * attacker_side
-        for offset in KNIGHT_OFFSETS:
-            if board[sq + offset] == target_n:
-                lowest = min(lowest, PROTECTION_PRIORITY[KNIGHT])
-
-        target_b = BISHOP * attacker_side
-        for offset in BISHOP_OFFSETS:
-            curr = sq + offset
-            while board[curr] != OFFBOARD:
-                p = board[curr]
-                if p != EMPTY:
-                    if p == target_b:
-                        lowest = min(lowest, PROTECTION_PRIORITY[BISHOP])
-                    break
-                curr += offset
-
-        target_r = ROOK * attacker_side
-        for offset in ROOK_OFFSETS:
-            curr = sq + offset
-            while board[curr] != OFFBOARD:
-                p = board[curr]
-                if p != EMPTY:
-                    if p == target_r:
-                        lowest = min(lowest, PROTECTION_PRIORITY[ROOK])
-                    break
-                curr += offset
-
-        target_q = QUEEN * attacker_side
-        for offset in QUEEN_OFFSETS:
-            curr = sq + offset
-            while board[curr] != OFFBOARD:
-                p = board[curr]
-                if p != EMPTY:
-                    if p == target_q:
-                        lowest = min(lowest, PROTECTION_PRIORITY[QUEEN])
-                    break
-                curr += offset
-
-        target_k = KING * attacker_side
-        for offset in KING_OFFSETS:
-            if board[sq + offset] == target_k:
-                lowest = min(lowest, PROTECTION_PRIORITY[KING])
-
-        return lowest
-
-    def _protection_priority_eval(self):
-        """
-        Dual-purpose 0-100 Priority Leaderboard:
-        1. Protection: Penalizes leaving high-priority pieces (#1 King 100/100 -> #6 Pawn 15/100) exposed.
-        2. Capture Hunting: Rewards threatening enemy high-priority pieces that are undefended
-           or attacked by a lower-priority piece (e.g. Pawn/Knight threatening Queen/Rook).
-        """
-        board = self.board
-        net_score = 0
-
-        for sq in VALID_SQUARES:
-            piece = board[sq]
-            if piece == EMPTY:
-                continue
-
-            p_type = abs(piece)
-            priority = PROTECTION_PRIORITY[p_type]
-            owner = 1 if piece > 0 else -1
-            enemy = -owner
-
-            lowest_atk_prio = self._lowest_attacker_priority(sq, enemy)
-            is_attacked = (lowest_atk_prio < 999)
-
-            if p_type == KING:
-                if is_attacked:
-                    net_score -= int(priority * 2.5) * owner
-                continue
-
-            is_defended = self.is_square_attacked(sq, owner)
-
-            if is_attacked and not is_defended:
-                net_score -= int(priority * 2.5) * owner
-            elif is_attacked and lowest_atk_prio < priority:
-                prio_diff = priority - lowest_atk_prio
-                net_score -= int(prio_diff * 1.5) * owner
-            elif is_defended and priority >= 65:
-                net_score += (priority // 10) * owner
-
-        return net_score
+        # Scale smoothly by enemy attacking phase (12 = full army, 6 = queenless army, 0 = pawn endgame)
+        return (penalty * enemy_phase) // 12
 
     def evaluate_cp(self):
-        """Eval = (Material + PST) + King Safety + 0-100 Protection & Capture Priority"""
+        total_phase = min(24, max(0, self.phase_by_side[1] + self.phase_by_side[-1]))
+        eg_weight = 24 - total_phase
+
+        # Blend Middlegame King PST into Endgame Center-March King PST as pieces are traded
+        w_ksq = self.king_sq[1]
+        b_ksq = self.king_sq[-1]
+        mg_king = (PIECE_SQ_TABLE[KING][w_ksq] - PIECE_VALUES[KING]) + (PIECE_SQ_TABLE[-KING][b_ksq] + PIECE_VALUES[KING])
+        eg_king = KING_EG_TABLE[1][w_ksq] + KING_EG_TABLE[-1][b_ksq]
+        tapered_king_pst = ((eg_king - mg_king) * eg_weight) // 24
+
         return (
             self.eval_score
+            + tapered_king_pst
             + self._king_safety_side(1)
             - self._king_safety_side(-1)
-            + self._protection_priority_eval()
         )
 
     def render_eval_bar(self, white_score_cp=None, width=30):
