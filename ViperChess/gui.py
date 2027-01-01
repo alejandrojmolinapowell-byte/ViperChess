@@ -13,7 +13,7 @@ from gui_widgets import (
 class ChessGUI:
     def __init__(self, root):
         self.root = root
-        self.root.title("ViperChess v1.0.0")
+        self.root.title("ViperChess v1.0.2")
         self.root.configure(bg=BG_DARK)
         self.root.resizable(False, False)
 
