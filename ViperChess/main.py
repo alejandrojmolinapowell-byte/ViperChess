@@ -9,7 +9,7 @@ def uci_loop(board, engine):
     limit_strength = False
     uci_elo = 1500
 
-    print("id name ViperChess v1.0.0", flush=True)
+    print("id name ViperChess v1.0.2", flush=True)
     print("id author You", flush=True)
     print("option name UCI_LimitStrength type check default false", flush=True)
     print("option name UCI_Elo type spin default 1500 min 0 max 2500", flush=True)
