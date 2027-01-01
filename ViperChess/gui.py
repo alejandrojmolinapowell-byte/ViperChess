@@ -60,7 +60,7 @@ class StockfishUCI:
 class ChessGUI:
     def __init__(self, root):
         self.root = root
-        self.root.title("ViperChess v1.2.0")
+        self.root.title("ViperChess v1.1.0")
         self.root.configure(bg=BG_DARK)
         self.root.resizable(True, True)
         self.root.minsize(760, 520)
