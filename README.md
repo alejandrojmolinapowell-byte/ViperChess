@@ -1,4 +1,4 @@
-# 🐍♟️ ViperChess v1.0.2
+# 🐍♟️ ViperChess v1.1.0
 
 An open-source, zero-dependency Python chess engine and desktop GUI featuring Depth 11 Alpha-Beta search, adjustable Elo (0–2500), WorstFish self-sabotage mode (0–99 Elo), and live move analysis (`??` to `!!`).
 
