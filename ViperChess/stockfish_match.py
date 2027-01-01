@@ -6,7 +6,7 @@ from board import Board
 # ==========================================
 # 1. CONFIGURE YOUR MATCH HERE
 # ==========================================
-STOCKFISH_EXE = r"C:\Users\Alejandro\Downloads\stockfish-windows-x86-64-universal\stockfish\stockfish-windows-x86-64-universal.exe"  # <-- Paste your Stockfish .exe path here
+STOCKFISH_EXE = r""  # <-- Paste your Stockfish .exe path here
 VIPER_CMD     = [sys.executable, "-u", "main.py"]              # "-u" disables Python output buffering!
 
 VIPER_SIDE    = 1       # 1 = ViperChess plays White, -1 = ViperChess plays Black
